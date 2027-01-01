@@ -1,13 +1,27 @@
 """Build a wind-adjusted tide forecast for Charleston from NOAA predictions, recent observations and the NWS wind forecast."""
-import json, re, urllib.request, datetime as dt, numpy as np, pandas as pd
+import http.client, json, re, time, urllib.request, datetime as dt, numpy as np, pandas as pd
 
 UA = {"User-Agent": "charleston-fishing-planner", "Accept": "application/geo+json"}
 CO = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
 M = json.load(open("data/model.json"))
 coef, W, tau = np.array(M["coef"]), M["windows"], M["tau"]
 
+DEADLINE = time.monotonic() + 10 * 60  # stop retrying after 10 min (the workflow is killed at 15)
+
 def get(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r: return json.load(r)
+    """Fetch JSON, retrying when NOAA/NWS is briefly down (5xx, 429, timeouts, dropped connections)."""
+    wait = 10
+    while True:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r: return json.load(r)
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as e:
+            code = getattr(e, "code", None)
+            if (code and code < 500 and code != 429) or time.monotonic() + wait > DEADLINE:
+                print(f"Giving up on {url}: {e}", flush=True)
+                raise
+            print(f"{e!r}; retrying in {wait}s: {url}", flush=True)
+            time.sleep(wait)
+            wait = min(wait * 2, 120)
 def co(**p):
     p = {"station": "8665530", "units": "english", "time_zone": "gmt", "format": "json", "application": "fishing_planner", **p}
     return get(CO + "?" + "&".join(f"{k}={str(v).replace(' ', '%20')}" for k, v in p.items()))
